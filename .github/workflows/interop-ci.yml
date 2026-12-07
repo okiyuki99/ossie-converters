@@ -27,7 +27,9 @@ on:
       - '.gitmodules'
       - '.github/workflows/interop-ci.yml'
       - 'ataccama/**'
+      - 'atlan/**'
       - 'bigquery/**'
+      - 'celonis/**'
       - 'cube/**'
       - 'databricks/**'
       - 'dbt/**'
@@ -42,12 +44,19 @@ on:
       - 'ontology/**'
       - 'orionbelt/**'
       - 'sigma/**'
+      - 'slayer/**'
       - 'snowflake/**'
+      - 'solid/**'
+      - 'tableau/**'
       - 'thoughtspot/**'
       - 'wisdom/**'
       - 'wisdom-semantic-view/**'
+      - 'linkml/**'
       - 'palantir/**'
+      - 'owl/**'
+      - 'rdfs/**'
       - 'relationalai/**'
+      - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
   pull_request:
@@ -59,7 +68,9 @@ on:
       - '.gitmodules'
       - '.github/workflows/interop-ci.yml'
       - 'ataccama/**'
+      - 'atlan/**'
       - 'bigquery/**'
+      - 'celonis/**'
       - 'cube/**'
       - 'databricks/**'
       - 'dbt/**'
@@ -74,12 +85,19 @@ on:
       - 'ontology/**'
       - 'orionbelt/**'
       - 'sigma/**'
+      - 'slayer/**'
       - 'snowflake/**'
+      - 'solid/**'
+      - 'tableau/**'
       - 'thoughtspot/**'
       - 'wisdom/**'
       - 'wisdom-semantic-view/**'
+      - 'linkml/**'
       - 'palantir/**'
+      - 'owl/**'
+      - 'rdfs/**'
       - 'relationalai/**'
+      - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
   workflow_dispatch:
@@ -120,7 +138,7 @@ jobs:
             salesforce/pom.xml
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: '0.12.19'
           enable-cache: true

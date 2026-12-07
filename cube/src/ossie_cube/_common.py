@@ -18,12 +18,13 @@
 """Shared helpers for the Apache Ossie <-> Cube converters.
 
 Both directions are pure offline YAML transforms. The cross-cutting concerns
-live here: version constants, the `custom_extensions` stash protocol, Cube
+live here: version constants, the `nonportable_extensions` stash protocol, Cube
 identifier rules, key-spelling normalization, the type/aggregate mapping tables,
 and the member-reference translation between Cube's f-string SQL and the plain
 column references Ossie expressions use.
 """
 
+import copy
 import dataclasses
 import datetime
 import hashlib
@@ -38,7 +39,7 @@ from .converter_issues import IssueType
 # Ossie semantic model spec version this converter targets (see core-spec).
 OSSIE_VERSION = "0.3.0.dev0"
 
-# Vendor id used for the `custom_extensions` stash.
+# Vendor id used for the `nonportable_extensions` stash.
 VENDOR = "CUBE"
 
 # The Ossie model name import synthesizes when the Cube model offers none -- no view is
@@ -112,8 +113,9 @@ _ESC_OPEN = "\x00ossie_lbrace\x00"
 _ESC_CLOSE = "\x00ossie_rbrace\x00"
 _SELF_MARK = "\x00ossie_self\x00"
 
-# Jinja templating in a data model has no static form at all.
-JINJA_RE = re.compile(r"{%|%}|{{|}}")
+# Only opening delimiters indicate Jinja. Closing braces also occur in static
+# YAML, e.g. a nested flow mapping: `meta: {owner: {team: example}}`.
+JINJA_RE = re.compile(r"{%|{{")
 
 
 class ConversionError(Exception):
@@ -295,23 +297,18 @@ def read_stash(obj):
 
     The entry is input like any other -- hand-authored, or written by some other
     tool that picked the same vendor id -- so its `data` is validated rather than
-    trusted. It used to be parsed bare, which turned malformed JSON into a
-    `JSONDecodeError` and a valid non-object (a list, a string, `null`) into an
-    `AttributeError` on the next line; neither is caught by the CLI, so both
-    surfaced as a traceback instead of a message.
+    trusted: a non-object (a list, a string) would otherwise raise an
+    `AttributeError` the CLI does not catch, surfacing as a traceback instead of a
+    message.
     """
-    for ext in (obj or {}).get("custom_extensions") or []:
+    for ext in (obj or {}).get("nonportable_extensions") or []:
         if ext.get("vendor_name") == VENDOR:
-            try:
-                data = json.loads(ext.get("data") or "{}")
-            except ValueError as exc:
-                raise ConversionError(
-                    f"custom_extensions entry for vendor '{VENDOR}' has malformed "
-                    f"JSON in 'data': {exc}") from exc
+            data = ext.get("data") or {}
             if not isinstance(data, dict):
                 raise ConversionError(
-                    f"custom_extensions entry for vendor '{VENDOR}' has a "
-                    f"'data' of {type(data).__name__}, expected a JSON object")
+                    f"nonportable_extensions entry for vendor '{VENDOR}' has a "
+                    f"'data' of {type(data).__name__}, expected an object")
+            data = copy.deepcopy(data)
             data.pop("_v", None)
             return data
     return {}
@@ -320,9 +317,9 @@ def read_stash(obj):
 def json_safe(value):
     """Coerce YAML scalars JSON cannot hold into strings, recursively.
 
-    The stash is a JSON blob, and PyYAML resolves an unquoted `2022-01-01` to a
-    `datetime.date` -- which `json.dumps` refuses, so a Cube model with a date in an
-    access policy used to abort the conversion with a raw TypeError. Dates become ISO
+    Stash data must hold JSON values only, and PyYAML resolves an unquoted
+    `2022-01-01` to a `datetime.date` -- which Ossie validation rejects under `data`,
+    and `json.dumps` refuses outright. Dates become ISO
     strings, which is what Cube compares against anyway (every value in a policy
     filter reaches SQL as text).
     """
@@ -352,7 +349,7 @@ def native_expression_signature(member):
 
 
 def write_stash(obj, data):
-    """Attach a CUBE `custom_extensions` entry holding `data` (a dict).
+    """Attach a CUBE `nonportable_extensions` entry holding `data` (a dict).
 
     No-op when `data` is empty, so hand-authored Ossie stays clean. Merges into an
     existing CUBE entry if one is already present.
@@ -361,27 +358,38 @@ def write_stash(obj, data):
         return
     payload = {"_v": STASH_VERSION}
     payload.update(json_safe(data))
-    blob = json.dumps(payload)
-    exts = obj.setdefault("custom_extensions", [])
+    exts = obj.setdefault("nonportable_extensions", [])
     for ext in exts:
         if ext.get("vendor_name") == VENDOR:
-            ext["data"] = blob
+            ext["data"] = payload
             return
-    exts.append({"vendor_name": VENDOR, "data": blob})
+    exts.append({"vendor_name": VENDOR, "data": payload})
 
 
 def foreign_vendor_extensions(obj):
-    """Return non-CUBE custom_extensions.
+    """Return non-CUBE nonportable_extensions.
 
     Unlike Omni, Cube has a `meta` field at every level, so export parks these
-    under `meta.ossie.custom_extensions` instead of dropping them -- which keeps
+    under `meta.ossie.nonportable_extensions` instead of dropping them -- which keeps
     `Ossie -> Cube -> Ossie` lossless for models carrying several vendors.
     """
     return [
         ext
-        for ext in (obj or {}).get("custom_extensions") or []
+        for ext in (obj or {}).get("nonportable_extensions") or []
         if ext.get("vendor_name") != VENDOR
     ]
+
+
+def relationship_binding(relationship, datasets):
+    """The declared field expressions a saved native join SQL was imported against."""
+    binding = []
+    for side in ("from", "to"):
+        name = relationship[side]
+        fields = lookup_map({f["name"]: f for f in datasets[name].get("fields") or []})
+        for column in relationship[side + "_columns"]:
+            field = resolve_identifier(fields, column)
+            binding.append([name, field["name"], field["expression"]])
+    return binding
 
 
 # --- expressions ----------------------------------------------------------------
@@ -411,7 +419,7 @@ def pick_expression(ossie_expression, preferred=None):
     """
     expression = ossie_expression or {}
     dialects = [(d.get("dialect"), d.get("expression"))
-                for d in expression.get("dialects") or []
+                for d in expression.get("nonportable_dialects") or []
                 if d.get("expression") is not None]
     by_dialect = dict(dialects)
     primary = expression.get("sql")
@@ -1216,10 +1224,33 @@ def parse_source(source, dataset_name):
     s = str(source).strip()
     # Leading comments and parentheses are not part of the query's first keyword:
     # `/* note */ SELECT ...` and `(SELECT ...)` are subqueries too, and would break
-    # Cube's compile if emitted as a table reference. The source itself is kept as is.
+    # Cube's compile if emitted as a table reference. The query itself is only trimmed.
     if _SOURCE_QUERY_HEAD_RE.match(_LEADING_NOISE_RE.sub("", s)):
-        return ("sql", s)
+        return ("sql", trim_sql_source(s))
     return ("sql_table", s)
+
+
+def trim_sql_source(sql):
+    """A `sql` source without surrounding whitespace, except a final comment's newline.
+
+    Cube embeds a `sql` source as `(<sql>)`, so a last line ending in a `--` or `#`
+    comment needs its line break, or the comment swallows the closing parenthesis.
+    The check is textual: a `--` or `#` in a literal on the last line also keeps a
+    newline, which is harmless.
+    """
+    text = str(sql).strip()
+    if re.search(r"--|#", text.rsplit("\n", 1)[-1]):
+        text += "\n"
+    return text
+
+
+def skipped_files_hint(cube_name, skipped_files):
+    """Explain a missing cube that may be defined in a file the import does not parse."""
+    if not skipped_files:
+        return ""
+    return (f"; note that no cube was converted from "
+            f"{', '.join(repr(f) for f in skipped_files)} -- if "
+            f"'{cube_name}' is defined there, that is why")
 
 
 def join_source(cube, cube_name, *, default_catalog=None, default_schema=None,
@@ -1252,7 +1283,7 @@ def join_source(cube, cube_name, *, default_catalog=None, default_schema=None,
                     return f"{default_catalog}.{default_schema}.{source}"
         return source
     if sql is not None:
-        return str(sql).strip()
+        return trim_sql_source(sql)
     raise ConversionError(
         f"Cube '{cube_name}': has neither 'sql' nor 'sql_table' (an `extends`-only "
         f"cube?); Ossie datasets require a source")
@@ -1284,7 +1315,7 @@ DIM_TYPE_TO_DATATYPE = {
 # The datatype each Cube type maps back to by default. Export parks the original in
 # `meta.ossie.datatype` only when it is *not* the default -- Cube cannot hold the
 # distinction, and `meta.ossie` is Cube-side, so this keeps Ossie -> Cube -> Ossie
-# exact without putting anything in `custom_extensions`.
+# exact without putting anything in `nonportable_extensions`.
 DEFAULT_DATATYPE_FOR_CUBE_TYPE = dict(DIM_TYPE_TO_DATATYPE)
 
 # Ossie `datatype` -> Cube dimension `type`, which is required on every
@@ -1345,8 +1376,8 @@ def primary_key_operand(cube_name, primary_keys, render=None, source_dialect=Non
     language, so the result stays portable.
 
     `render` turns one key into the SQL that reads it, `cube.key` by default. View
-    projection passes the key member's own SQL instead, since a projected model
-    publishes no field for a hidden key to name.
+    projection passes physical key SQL for dependency and fan-out analysis, and
+    uses declared field aliases for the published expression.
     """
     if not primary_keys:
         raise ConversionError(

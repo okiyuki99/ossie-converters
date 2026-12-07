@@ -148,7 +148,7 @@ def _metric(model: dict, name: str) -> dict:
 
 
 def _dialects(obj: dict) -> dict[str, str]:
-    return {d["dialect"]: d["expression"] for d in obj["expression"]["dialects"]}
+    return {d["dialect"]: d["expression"] for d in obj["expression"]["nonportable_dialects"]}
 
 
 def _issue_refs(issues, code: str) -> set[str]:
@@ -530,9 +530,10 @@ def test_tpcds_metrics_are_portable_exactly_when_their_shape_allows():
         ossie_result.issues, "TS-EXPR-THOUGHTSPOT-ONLY"
     )
 
-    # A physical column reference the model never surfaces as a field
-    # resolves to nothing at all, which is a different unportable reason
-    # (and a different code) from the two above.
+    # A MEASURE-only physical column (no ATTRIBUTE field) resolves to
+    # nothing: Name Resolution requires metrics to name fields, so this
+    # stays THOUGHTSPOT-only rather than emitting ANSI_SQL over a source
+    # column. Different unportable reason (and code) from the two above.
     total_return_quantity = _metric(model, "total_return_quantity")
     assert PORTABLE_DIALECT not in _dialects(total_return_quantity)
     assert "metric:total_return_quantity" in _issue_refs(ossie_result.issues, "TS-EXPR-UNRESOLVED")
@@ -617,7 +618,7 @@ def _datatype_probe_document() -> dict:
                 {
                     "name": f"col_{dt.lower()}",
                     "datatype": dt,
-                    "expression": {"dialects": [{"dialect": DIALECT, "expression": f"[widgets::col_{dt.lower()}]"}]},
+                    "expression": {"nonportable_dialects": [{"dialect": DIALECT, "expression": f"[widgets::col_{dt.lower()}]"}]},
                 }
                 for dt in sorted(OSSIE_DATATYPES)
             ],
@@ -1373,7 +1374,7 @@ class TestAnAbsentAggregationDefaultsToSum:
     @staticmethod
     def _ts(result):
         metric = next(m for m in result.model["metrics"])
-        return next(d["expression"] for d in metric["expression"]["dialects"]
+        return next(d["expression"] for d in metric["expression"]["nonportable_dialects"]
                     if d["dialect"] == "THOUGHTSPOT")
 
     def test_a_raw_column_gains_the_default(self):
